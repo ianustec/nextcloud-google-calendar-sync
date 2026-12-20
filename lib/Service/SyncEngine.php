@@ -21,7 +21,9 @@ use Psr\Log\LoggerInterface;
  *   1. Takes an exclusive lock on the user's Google account, so the cron job, "Sync now" and the
  *      single-user sync can never run the same user twice at once (concurrent
  *      runs each inserted their own copy of an event into Google).
- *   2. Resolves the user's email address and validates domain membership.
+ *   2. Resolves the user's email address and validates domain membership, then the
+ *      sync directions for this NC account (per-user override, else the global
+ *      default); a user with both directions off is skipped before any API call.
  *   3. Lists Nextcloud calendars (cheap, no external call) and bails early if empty.
  *   4. Lists Google calendars via the Service Account and matches them to NC calendars by name.
  *   5. Delegates each matched pair to syncCalendarPair().
@@ -104,6 +106,13 @@ class SyncEngine {
             throw new GoogleSyncSkipException("User $userId ($userEmail) is outside domain $domain");
         }
 
+        // Directions are resolved per NC account (user override, else global default).
+        $syncGoogleToNc = $this->configService->isSyncGoogleToNcFor($userId);
+        $syncNcToGoogle = $this->configService->isSyncNcToGoogleFor($userId);
+        if (!$syncGoogleToNc && !$syncNcToGoogle) {
+            throw new GoogleSyncSkipException("Sync disabled for $userId");
+        }
+
         try {
             $ncCalendars = $this->ncService->listCalendars($userId);
         } catch (\Throwable $e) {
@@ -178,7 +187,7 @@ class SyncEngine {
             }
 
             $isFirstNcCal = false;
-            $this->syncCalendarPair($userId, $userEmail, $ncCal, $mapping);
+            $this->syncCalendarPair($userId, $userEmail, $ncCal, $mapping, $syncGoogleToNc, $syncNcToGoogle);
             $syncedPairs++;
         }
 
@@ -196,13 +205,13 @@ class SyncEngine {
      * @param string          $userEmail Google impersonation email.
      * @param array           $ncCal     NC calendar metadata (id, displayName, ctag).
      * @param CalendarMapping $mapping   Persisted mapping row for this calendar pair.
+     * @param bool            $syncGoogleToNc Effective Google→NC setting for this user.
+     * @param bool            $syncNcToGoogle Effective NC→Google setting for this user.
      */
-    private function syncCalendarPair(string $userId, string $userEmail, array $ncCal, CalendarMapping $mapping): void {
+    private function syncCalendarPair(string $userId, string $userEmail, array $ncCal, CalendarMapping $mapping, bool $syncGoogleToNc, bool $syncNcToGoogle): void {
         $ncCalendarId     = $ncCal['id'];
         $googleCalendarId = $mapping->getGoogleCalendarId();
         $fromDate         = $this->configService->getSyncFromDate();
-        $syncGoogleToNc   = $this->configService->isSyncGoogleToNc();
-        $syncNcToGoogle   = $this->configService->isSyncNcToGoogle();
 
         $googleResult = $this->googleService->listEvents(
             $userEmail,

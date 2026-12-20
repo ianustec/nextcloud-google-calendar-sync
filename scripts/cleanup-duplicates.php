@@ -20,7 +20,8 @@ declare(strict_types=1);
  * not part of a series, event type "default") created on one of the days the app
  * bulk-inserted copies. Those days are detected per user (>= 10 duplicate copies created
  * that day) or given with --created-on. Copies created on other days are never deleted:
- * they are reported as "review".
+ * they are reported as "review". After a first cleanup the twins are gone, so auto
+ * detection finds no burst day any more: pass --created-on explicitly on later runs.
  *
  * Google events are grouped by summary + start + end. For each group:
  *   - originals exist (not app copies): keep the best original, delete every app copy.
@@ -360,11 +361,29 @@ if ($expect !== count($plan)) {
 // ---------------------------------------------------------------- apply
 $done = 0;
 $failed = 0;
+$services = [];
 foreach ($plan as $p) {
     try {
         if ($p['type'] === 'google') {
             try {
-                (new Calendar($gService->createClientForUser($p['email'])))->events->delete($p['gCal'], $p['id']);
+                // One client per account: a new client per call leaks curl handles and
+                // ends in "getaddrinfo() thread failed to start" after a few hundred calls.
+                $services[$p['email']] ??= new Calendar($gService->createClientForUser($p['email']));
+                // Stay under the per-user write quota; back off on rate-limit errors.
+                usleep(250000);
+                for ($attempt = 0; ; $attempt++) {
+                    try {
+                        $services[$p['email']]->events->delete($p['gCal'], $p['id']);
+                        break;
+                    } catch (\Google\Service\Exception $e) {
+                        $rateLimited = $e->getCode() === 429
+                            || ($e->getCode() === 403 && str_contains($e->getMessage(), 'ateLimitExceeded'));
+                        if (!$rateLimited || $attempt >= 6) {
+                            throw $e;
+                        }
+                        sleep(2 ** $attempt);
+                    }
+                }
             } catch (\Google\Service\Exception $e) {
                 if (!in_array($e->getCode(), [404, 410], true)) {
                     throw $e;
@@ -388,6 +407,9 @@ foreach ($plan as $p) {
                 ->executeStatement();
         }
         $done++;
+        if ($done % 100 === 0) {
+            echo "  ... $done deleted\n";
+        }
     } catch (\Throwable $e) {
         $failed++;
         fwrite(STDERR, "Failed: " . json_encode($p) . ' ' . $e->getMessage() . "\n");

@@ -25,6 +25,11 @@ return [
             'verb' => 'GET',
         ],
         [
+            'name' => 'AdminSettings#saveUserSettings',
+            'url' => '/api/admin/user-settings',
+            'verb' => 'POST',
+        ],
+        [
             'name' => 'AdminSettings#syncSingleUser',
             'url' => '/api/admin/sync-user',
             'verb' => 'POST',
