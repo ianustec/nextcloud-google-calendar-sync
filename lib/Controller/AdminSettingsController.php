@@ -150,7 +150,10 @@ class AdminSettingsController extends Controller {
      *
      * @NoAdminRequired
      * @AdminRequired
-     * @return DataResponse List of {uid, email, displayName} objects.
+     * Each user also carries its sync direction settings: the override
+     * ("default", "yes" or "no") and the effective value for each direction.
+     *
+     * @return DataResponse List of {uid, email, displayName, ncToGoogle, googleToNc, effectiveNcToGoogle, effectiveGoogleToNc}.
      */
     public function listUsers(): DataResponse {
         $byEmail = [];
@@ -171,7 +174,49 @@ class AdminSettingsController extends Controller {
             }
         });
 
+        foreach ($byEmail as &$u) {
+            $u += $this->userSettings($u['uid']);
+        }
+        unset($u);
+        uasort($byEmail, static fn ($a, $b) => strcasecmp($a['email'], $b['email']));
+
         return new DataResponse(['status' => 'ok', 'users' => array_values($byEmail)]);
+    }
+
+    /**
+     * Saves the per-user sync direction overrides of one NC account.
+     *
+     * @NoAdminRequired
+     * @AdminRequired
+     *
+     * @param string $userId         Nextcloud user ID.
+     * @param string $syncNcToGoogle "default" (follow the global setting), "yes" or "no".
+     * @param string $syncGoogleToNc "default", "yes" or "no".
+     * @return DataResponse The saved settings with their effective values.
+     */
+    public function saveUserSettings(string $userId = '', string $syncNcToGoogle = 'default', string $syncGoogleToNc = 'default'): DataResponse {
+        if ($userId === '' || $this->userManager->get($userId) === null) {
+            return new DataResponse(['status' => 'error', 'message' => 'Unknown user'], 400);
+        }
+        $allowed = ['default', 'yes', 'no'];
+        if (!in_array($syncNcToGoogle, $allowed, true) || !in_array($syncGoogleToNc, $allowed, true)) {
+            return new DataResponse(['status' => 'error', 'message' => 'Values must be default, yes or no'], 400);
+        }
+        $this->configService->setUserDirectionOverride($userId, ConfigService::KEY_SYNC_NC_TO_GOOGLE, $syncNcToGoogle);
+        $this->configService->setUserDirectionOverride($userId, ConfigService::KEY_SYNC_GOOGLE_TO_NC, $syncGoogleToNc);
+        return new DataResponse(['status' => 'ok', 'uid' => $userId] + $this->userSettings($userId));
+    }
+
+    /**
+     * @return array{ncToGoogle: string, googleToNc: string, effectiveNcToGoogle: bool, effectiveGoogleToNc: bool}
+     */
+    private function userSettings(string $userId): array {
+        return [
+            'ncToGoogle'          => $this->configService->getUserDirectionOverride($userId, ConfigService::KEY_SYNC_NC_TO_GOOGLE),
+            'googleToNc'          => $this->configService->getUserDirectionOverride($userId, ConfigService::KEY_SYNC_GOOGLE_TO_NC),
+            'effectiveNcToGoogle' => $this->configService->isSyncNcToGoogleFor($userId),
+            'effectiveGoogleToNc' => $this->configService->isSyncGoogleToNcFor($userId),
+        ];
     }
 
     /**

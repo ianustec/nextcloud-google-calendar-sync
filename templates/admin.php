@@ -10,6 +10,7 @@ declare(strict_types=1);
  * @var bool $_['hasSaKey']
  * @var bool $_['syncNcToGoogle']
  * @var bool $_['syncGoogleToNc']
+ * @var string $_['syncFromDate']
  */
 script('neura_google_calendar_sync', 'admin');
 style('neura_google_calendar_sync', 'admin');
@@ -78,9 +79,9 @@ function gws_checked(bool $val): string { return $val ? ' checked' : ''; }
 
         <div class="gws-divider"></div>
 
-        <!-- Sync direction -->
+        <!-- Sync direction (defaults; overridable per user below) -->
         <div class="gws-field">
-            <span class="gws-label">Sync direction</span>
+            <span class="gws-label">Default sync direction</span>
             <div class="gws-direction">
                 <label class="gws-check-label" for="gws-nc-to-g">
                     <input type="checkbox" id="gws-nc-to-g"<?= gws_checked($_['syncNcToGoogle']) ?>>
@@ -93,7 +94,7 @@ function gws_checked(bool $val): string { return $val ? ' checked' : ''; }
                     <span>Google → Nextcloud</span>
                 </label>
             </div>
-            <span class="gws-hint">At least one direction must be enabled for sync to run.</span>
+            <span class="gws-hint">Applies to every account without its own setting in <em>Per-user settings</em> below. An account with both directions off is not synced.</span>
         </div>
 
         <div class="gws-divider"></div>
@@ -162,5 +163,17 @@ function gws_checked(bool $val): string { return $val ? ' checked' : ''; }
         <div id="gws-status" class="gws-status-msg" style="display:none"></div>
 
     </div><!-- .gws-card -->
+
+    <!-- Per-user settings -->
+    <div class="gws-card" id="gws-users-card">
+        <div class="gws-users-head">
+            <span class="gws-label">Per-user settings</span>
+            <input class="gws-input gws-input--search" type="search" id="gws-users-filter" placeholder="Filter users…" aria-label="Filter users">
+        </div>
+        <span class="gws-hint">Choose <em>Default</em> to follow the default sync direction above, or turn a direction on or off for a single account. Changes are saved immediately and apply from the next sync.</span>
+        <div id="gws-users-wrap" class="gws-users-wrap">
+            <span class="gws-hint"><span class="gws-spinner"></span> Loading users…</span>
+        </div>
+    </div>
 
 </div><!-- #gws-cs-root -->

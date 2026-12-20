@@ -137,6 +137,53 @@ class ConfigService {
     }
 
     /**
+     * Per-user override of a sync direction, stored as a Nextcloud user preference
+     * (removed automatically when the user is deleted).
+     *
+     * @param string $direction self::KEY_SYNC_NC_TO_GOOGLE or self::KEY_SYNC_GOOGLE_TO_NC.
+     * @return string "default" (follow the global setting), "yes" or "no".
+     */
+    public function getUserDirectionOverride(string $userId, string $direction): string {
+        $this->assertDirection($direction);
+        $v = $this->config->getUserValue($userId, Application::APP_ID, $direction, '');
+        return in_array($v, ['yes', 'no'], true) ? $v : 'default';
+    }
+
+    /**
+     * @param string $direction self::KEY_SYNC_NC_TO_GOOGLE or self::KEY_SYNC_GOOGLE_TO_NC.
+     * @param string $value     "default" (removes the override), "yes" or "no".
+     */
+    public function setUserDirectionOverride(string $userId, string $direction, string $value): void {
+        $this->assertDirection($direction);
+        if ($value === 'default') {
+            $this->config->deleteUserValue($userId, Application::APP_ID, $direction);
+            return;
+        }
+        if (!in_array($value, ['yes', 'no'], true)) {
+            throw new \InvalidArgumentException("Invalid value: $value");
+        }
+        $this->config->setUserValue($userId, Application::APP_ID, $direction, $value);
+    }
+
+    /** Effective NC→Google setting for a user: their override, else the global default. */
+    public function isSyncNcToGoogleFor(string $userId): bool {
+        $o = $this->getUserDirectionOverride($userId, self::KEY_SYNC_NC_TO_GOOGLE);
+        return $o === 'default' ? $this->isSyncNcToGoogle() : $o === 'yes';
+    }
+
+    /** Effective Google→NC setting for a user: their override, else the global default. */
+    public function isSyncGoogleToNcFor(string $userId): bool {
+        $o = $this->getUserDirectionOverride($userId, self::KEY_SYNC_GOOGLE_TO_NC);
+        return $o === 'default' ? $this->isSyncGoogleToNc() : $o === 'yes';
+    }
+
+    private function assertDirection(string $direction): void {
+        if (!in_array($direction, [self::KEY_SYNC_NC_TO_GOOGLE, self::KEY_SYNC_GOOGLE_TO_NC], true)) {
+            throw new \InvalidArgumentException("Unknown direction: $direction");
+        }
+    }
+
+    /**
      * Returns the earliest date from which Google events should be imported,
      * or null when no limit is configured (all past events are included).
      */

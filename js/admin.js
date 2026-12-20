@@ -99,6 +99,9 @@
             if (resp.ok) {
                 showStatus('Settings saved.', 'ok');
                 pendingSaJson = '';
+                // The per-user "Default (On/Off)" labels follow the saved defaults.
+                savedDefaults = readDefaults();
+                renderUsers();
             } else {
                 showStatus(json.message || 'Save failed.', 'error');
             }
@@ -284,6 +287,130 @@
                 });
             });
         });
+    }
+
+    // ── Per-user settings ───────────────────────────────────────────────────
+    const usersWrap   = document.getElementById('gws-users-wrap');
+    const usersFilter = document.getElementById('gws-users-filter');
+    let usersCache = [];
+    let savedDefaults = readDefaults();
+
+    function readDefaults() {
+        return {
+            ncToGoogle: document.getElementById('gws-nc-to-g').checked,
+            googleToNc: document.getElementById('gws-g-to-nc').checked,
+        };
+    }
+
+    function effectiveOf(u) {
+        return {
+            ncToGoogle: u.ncToGoogle === 'default' ? savedDefaults.ncToGoogle : u.ncToGoogle === 'yes',
+            googleToNc: u.googleToNc === 'default' ? savedDefaults.googleToNc : u.googleToNc === 'yes',
+        };
+    }
+
+    function stateHtml(u) {
+        const e = effectiveOf(u);
+        if (e.ncToGoogle && e.googleToNc) return '<span class="gws-ustate gws-ustate--on">⇄ Both directions</span>';
+        if (e.ncToGoogle) return '<span class="gws-ustate gws-ustate--on">Nextcloud → Google only</span>';
+        if (e.googleToNc) return '<span class="gws-ustate gws-ustate--on">Google → Nextcloud only</span>';
+        return '<span class="gws-ustate gws-ustate--off">Not synced</span>';
+    }
+
+    function selectHtml(dir, value, label) {
+        const def = savedDefaults[dir] ? 'On' : 'Off';
+        const opt = function (v, text) {
+            return '<option value="' + v + '"' + (value === v ? ' selected' : '') + '>' + text + '</option>';
+        };
+        return '<select class="gws-select' + (value !== 'default' ? ' gws-select--override' : '') + '" data-dir="' + dir + '" aria-label="' + label + '">'
+            + opt('default', 'Default (' + def + ')') + opt('yes', 'On') + opt('no', 'Off')
+            + '</select>';
+    }
+
+    function renderUsers() {
+        if (!usersWrap) return;
+        if (usersCache.length === 0) {
+            usersWrap.innerHTML = '<span class="gws-hint">No users in the Google domain.</span>';
+            return;
+        }
+        const q = (usersFilter.value || '').trim().toLowerCase();
+        const rows = usersCache.filter(function (u) {
+            return q === '' || u.email.toLowerCase().includes(q) || (u.displayName || '').toLowerCase().includes(q);
+        });
+        let html = '<table class="gws-utable"><thead><tr>'
+            + '<th>User</th><th>Nextcloud → Google</th><th>Google → Nextcloud</th><th>Result</th>'
+            + '</tr></thead><tbody>';
+        rows.forEach(function (u) {
+            html += '<tr data-uid="' + escHtml(u.uid) + '">'
+                + '<td><div class="gws-uname">' + escHtml(u.displayName || u.uid) + '</div><code>' + escHtml(u.email) + '</code></td>'
+                + '<td>' + selectHtml('ncToGoogle', u.ncToGoogle, 'Nextcloud to Google for ' + escHtml(u.email)) + '</td>'
+                + '<td>' + selectHtml('googleToNc', u.googleToNc, 'Google to Nextcloud for ' + escHtml(u.email)) + '</td>'
+                + '<td class="gws-ucell-state">' + stateHtml(u) + '<span class="gws-umsg"></span></td>'
+                + '</tr>';
+        });
+        if (rows.length === 0) {
+            html += '<tr><td colspan="4" class="gws-hint">No user matches the filter.</td></tr>';
+        }
+        html += '</tbody></table>';
+        usersWrap.innerHTML = html;
+    }
+
+    async function loadUsers() {
+        if (!usersWrap) return;
+        try {
+            const r = await fetch(APP_URL + '/api/admin/users', { headers: { requesttoken: OC.requestToken } });
+            const j = await r.json();
+            if (!r.ok || !j.users) throw new Error(j.message || 'Could not load users.');
+            usersCache = j.users;
+            renderUsers();
+        } catch (err) {
+            usersWrap.innerHTML = '<span class="gws-hint gws-hint--error">' + escHtml(err.message) + '</span>';
+        }
+    }
+
+    async function saveUser(row, select) {
+        const uid = row.dataset.uid;
+        const u = usersCache.find(function (x) { return x.uid === uid; });
+        if (!u) return;
+        const previous = u[select.dataset.dir];
+        const next = Object.assign({}, u);
+        next[select.dataset.dir] = select.value;
+        const msg = row.querySelector('.gws-umsg');
+        row.querySelectorAll('select').forEach(function (s) { s.disabled = true; });
+        msg.className = 'gws-umsg';
+        msg.textContent = 'Saving…';
+        try {
+            const r = await fetch(APP_URL + '/api/admin/user-settings', {
+                method: 'POST',
+                headers: { requesttoken: OC.requestToken, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ userId: uid, syncNcToGoogle: next.ncToGoogle, syncGoogleToNc: next.googleToNc }),
+            });
+            const j = await r.json();
+            if (!r.ok || j.status !== 'ok') throw new Error(j.message || 'Save failed.');
+            u.ncToGoogle = j.ncToGoogle;
+            u.googleToNc = j.googleToNc;
+            select.classList.toggle('gws-select--override', select.value !== 'default');
+            row.querySelector('.gws-ucell-state').firstChild.outerHTML = stateHtml(u);
+            msg.className = 'gws-umsg gws-umsg--ok';
+            msg.textContent = '✓ Saved';
+            setTimeout(function () { if (msg.textContent === '✓ Saved') msg.textContent = ''; }, 2500);
+        } catch (err) {
+            select.value = previous;
+            msg.className = 'gws-umsg gws-umsg--error';
+            msg.textContent = '✗ ' + err.message;
+        } finally {
+            row.querySelectorAll('select').forEach(function (s) { s.disabled = false; });
+        }
+    }
+
+    if (usersWrap) {
+        usersWrap.addEventListener('change', function (ev) {
+            const select = ev.target.closest('select.gws-select');
+            const row = select && select.closest('tr[data-uid]');
+            if (row) saveUser(row, select);
+        });
+        usersFilter.addEventListener('input', renderUsers);
+        loadUsers();
     }
 
     function escHtml(s) {

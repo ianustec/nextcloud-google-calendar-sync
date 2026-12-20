@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## 1.0.20 – 2026-12-20
+
+### Added
+- Per-user sync directions: for each Nextcloud account, Nextcloud → Google and Google → Nextcloud can be set to Default (follow the global setting), On or Off from the new "Per-user settings" table in the admin page (filterable, saved immediately). The global checkboxes become the default for accounts without their own setting. Settings are stored as Nextcloud user preferences, so they are removed with the user.
+- An account with both directions off is skipped before any Google API call.
+
 ## 1.0.19 – 2026-12-20
 
 ### Fixed

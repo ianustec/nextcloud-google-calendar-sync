@@ -35,7 +35,7 @@ This app is our **Google Calendar bridge**: it keeps every user's Nextcloud cale
 | **All calendars** | Every calendar per user is synced, matched by display name |
 | **Incremental sync** | Uses Google sync tokens and Nextcloud CTags — only changed events are transferred |
 | **Sync from date** | Optionally limit import to events on or after a specific date |
-| **Sync direction control** | Choose one or both directions independently from the admin UI |
+| **Sync direction control** | Choose one or both directions independently from the admin UI, as a default and per Nextcloud account |
 | **Meet links & locations** | Google Meet conference links and event locations are preserved |
 | **Live progress UI** | Admin panel shows per-user sync status in real time |
 | **Automatic & manual sync** | Runs on a configurable cron interval; "Sync Now" button for immediate execution |
@@ -137,7 +137,8 @@ Open **Nextcloud Admin** → **Additional settings** → **Google Workspace Cale
 | Setting | Description |
 |---|---|
 | **Enable sync** | Master switch. Disabling stops both cron and manual sync. |
-| **Sync direction** | _Google → Nextcloud_: import Google events into NC. _Nextcloud → Google_: push NC events to Google. Both can be active simultaneously. |
+| **Default sync direction** | _Google → Nextcloud_: import Google events into NC. _Nextcloud → Google_: push NC events to Google. Both can be active simultaneously. Applies to every account without its own setting. |
+| **Per-user settings** | For each Nextcloud account, each direction can be _Default_ (follow the setting above), _On_ or _Off_. Saved immediately. An account with both directions off is not synced. To roll out to a few users: turn the defaults off and switch the chosen accounts on. |
 | **Google domain** | Your Workspace domain (e.g. `ianustec.com`). Only users matching this domain are synced. |
 | **Sync interval** | How often the background job runs, in minutes. Default: 15. |
 | **Email suffix** | If Nextcloud usernames are not full email addresses (e.g. `m.mazza` instead of `m.mazza@domain.com`), set this to `@domain.com` to build the impersonation address. |
