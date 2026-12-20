@@ -30,53 +30,106 @@ jobs:
       id: version
       run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-    - name: Build release tarball
-      id: build
+    - name: Stage the app
+      id: stage
       run: |
         APP_ID="neura_google_calendar_sync"
-        VERSION="${{ steps.version.outputs.version }}"
-        ARCHIVE="nextcloud_google_calendar_sync-${VERSION}.tar.gz"
-        mkdir -p /tmp/build/${APP_ID}
+        BUILD="${RUNNER_TEMP}/build"
+        mkdir -p "${BUILD}/${APP_ID}"
         rsync -a \
           --exclude='.git' \
           --exclude='.github' \
           --exclude='.gitignore' \
+          --exclude='.certs' \
           --exclude='RELEASE.md' \
           --exclude='deploy.sh' \
           --exclude='scripts' \
           --exclude='composer.phar' \
-          . /tmp/build/${APP_ID}/
-        tar -czf "/tmp/${ARCHIVE}" -C /tmp/build "${APP_ID}"
-        echo "archive=/tmp/${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          --exclude='appinfo/signature.json' \
+          . "${BUILD}/${APP_ID}/"
+        echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
+        echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
 
+    # Code signature (appinfo/signature.json): Nextcloud checks it against the
+    # installed files, so it is generated here from the exact files shipped.
+    - name: Sign the code
+      env:
+        NC_PRIVATE_KEY: ${{ secrets.NC_PRIVATE_KEY }}
+      run: |
+        if [ -z "$NC_PRIVATE_KEY" ]; then
+          echo "::error::NC_PRIVATE_KEY is not configured"
+          exit 1
+        fi
+        KEYS="${RUNNER_TEMP}/keys"
+        mkdir -p "$KEYS"
+        printf '%s\n' "$NC_PRIVATE_KEY" > "$KEYS/app.key"
+        chmod 600 "$KEYS/app.key"
+        cp .github/certs/neura_google_calendar_sync.crt "$KEYS/app.crt"
+        BUILD="${{ steps.stage.outputs.build }}"
+        APP_ID="${{ steps.stage.outputs.app_id }}"
+        docker run --rm -v "$BUILD:/build" -v "$KEYS:/keys:ro" --entrypoint sh nextcloud:31-fpm-alpine -c "
+          set -e
+          cp -r /usr/src/nextcloud /tmp/nc && cd /tmp/nc
+          php occ maintenance:install --database=sqlite --admin-user=signer --admin-pass=\$(head -c 24 /dev/urandom | base64) >/dev/null
+          php occ integrity:sign-app --path=/build/${APP_ID} --privateKey=/keys/app.key --certificate=/keys/app.crt
+          cp -r /build/${APP_ID} apps/
+          RESULT=\$(php occ integrity:check-app ${APP_ID})
+          if [ -n \"\$RESULT\" ]; then echo \"\$RESULT\"; exit 1; fi
+          echo 'Code signature verified'
+          chown -R $(id -u):$(id -g) /build/${APP_ID}
+        "
+        rm -rf "$KEYS"
+
+    - name: Build release tarball
+      id: build
+      run: |
+        VERSION="${{ steps.version.outputs.version }}"
+        ARCHIVE="${RUNNER_TEMP}/nextcloud_google_calendar_sync-${VERSION}.tar.gz"
+        tar -czf "${ARCHIVE}" -C "${{ steps.stage.outputs.build }}" "${{ steps.stage.outputs.app_id }}"
+        echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+
+    # Archive signature, asked for by the App Store upload form.
     - name: Sign the archive
       id: sign
       env:
         NC_PRIVATE_KEY: ${{ secrets.NC_PRIVATE_KEY }}
       run: |
-        if [ -z "$NC_PRIVATE_KEY" ]; then
-          echo "NC_PRIVATE_KEY not configured, skipping"
-          echo "signature=" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-        echo "$NC_PRIVATE_KEY" > /tmp/nc_app.key
-        chmod 600 /tmp/nc_app.key
-        SIGNATURE=$(openssl dgst -sha512 -sign /tmp/nc_app.key "${{ steps.build.outputs.archive }}" | openssl base64 | tr -d '\n')
-        rm /tmp/nc_app.key
-        echo "signature=${SIGNATURE}" >> "$GITHUB_OUTPUT"
+        KEY="${RUNNER_TEMP}/archive.key"
+        printf '%s\n' "$NC_PRIVATE_KEY" > "$KEY"
+        chmod 600 "$KEY"
+        openssl dgst -sha512 -sign "$KEY" "${{ steps.build.outputs.archive }}" | openssl base64 -A > "${RUNNER_TEMP}/archive.sig"
+        rm -f "$KEY"
+        echo "file=${RUNNER_TEMP}/archive.sig" >> "$GITHUB_OUTPUT"
 
-    - name: Extract changelog for this version
-      id: changelog
+    - name: Write release notes
+      id: notes
       run: |
         VERSION="${{ steps.version.outputs.version }}"
-        NOTES=$(awk "/^## ${VERSION}/,/^## [0-9]/" CHANGELOG.md | grep -v "^## " || true)
-        echo "notes<<EOF" >> "$GITHUB_OUTPUT"
-        echo "$NOTES" >> "$GITHUB_OUTPUT"
-        echo "EOF" >> "$GITHUB_OUTPUT"
+        NOTES="${RUNNER_TEMP}/notes.md"
+        awk -v v="$VERSION" '
+          $0 ~ "^## " { if (f) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { f = 1; next } }
+          f
+        ' CHANGELOG.md > "$NOTES"
+        if [ ! -s "$NOTES" ] || ! grep -q '[^[:space:]]' "$NOTES"; then
+          echo "::error::No CHANGELOG.md entry for ${VERSION}"
+          exit 1
+        fi
+        {
+          echo
+          echo "### App Store signature"
+          echo
+          echo "SHA-512 signature of \`$(basename "${{ steps.build.outputs.archive }}")\`, for the App Store upload:"
+          echo
+          echo '```'
+          cat "${{ steps.sign.outputs.file }}"
+          echo
+          echo '```'
+        } >> "$NOTES"
+        echo "file=${NOTES}" >> "$GITHUB_OUTPUT"
 
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v2
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         files: ${{ steps.build.outputs.archive }}
-        body: ${{ steps.changelog.outputs.notes }}
+        body_path: ${{ steps.notes.outputs.file }}
