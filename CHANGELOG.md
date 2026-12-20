@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## 1.0.21 – 2026-12-20
+
+### Fixed
+- The sync interval set in the admin page is applied again. The background job always ran every 15 minutes, because the configured interval was set only inside the run, after the scheduler had already decided when to run it.
+
+### Changed
+- Release archives carry a code signature (`appinfo/signature.json`) generated from the shipped files, checked with `occ integrity:check-app` before the release is published. The committed signature, out of date, is removed.
+- GitHub releases list the changes from this changelog and the archive signature needed for the App Store upload.
+
 ## 1.0.20 – 2026-12-20
 
 ### Added

@@ -15,8 +15,8 @@ use Psr\Log\LoggerInterface;
 /**
  * Nextcloud background job that runs the calendar sync on a configurable interval.
  *
- * Registered via appinfo/info.xml. The interval is read from app config at
- * runtime so changes take effect on the next execution without redeploying.
+ * Registered via appinfo/info.xml. The interval is read from app config when the
+ * scheduler instantiates the job, so changes apply without redeploying.
  *
  * Users that are outside the configured Google domain, lack a Google Calendar
  * licence, or have no Nextcloud calendars are silently counted as "skipped"
@@ -33,14 +33,16 @@ class CalendarSyncJob extends TimedJob {
         private LoggerInterface $logger,
     ) {
         parent::__construct($time);
-        $this->setInterval(15 * 60);
+        // The scheduler checks the interval before run() is called, on a fresh
+        // instance, so it must come from the configuration here: setting it only
+        // inside run() left every job at the constructor value (15 minutes).
+        $this->setInterval($this->configService->getSyncIntervalMinutes() * 60);
     }
 
     /**
      * Entry point called by the Nextcloud job scheduler.
      *
      * Iterates over all enabled users and delegates per-user sync to SyncEngine.
-     * The interval is updated at the start of each run to reflect config changes.
      *
      * @param mixed $argument Unused (required by the TimedJob contract).
      */
@@ -56,9 +58,6 @@ class CalendarSyncJob extends TimedJob {
             $this->logger->warning('Google Calendar Sync: google_domain not configured');
             return;
         }
-
-        $intervalMinutes = $this->configService->getSyncIntervalMinutes();
-        $this->setInterval($intervalMinutes * 60);
 
         $synced = 0;
         $skipped = 0;
