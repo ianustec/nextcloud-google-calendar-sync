@@ -30,9 +30,22 @@ class GoogleCalendarService {
 
     private const SCOPE = Calendar::CALENDAR;
 
+    /** @var array<string, Calendar> Per-user Calendar service cache (one token fetch per user per run). */
+    private array $services = [];
+
     public function __construct(
         private ConfigService $configService,
     ) {
+    }
+
+    /**
+     * Returns a (cached) Calendar service impersonating the given user.
+     *
+     * The underlying Google client refreshes its Service Account token on its own
+     * when it expires, so caching the service for the lifetime of the request is safe.
+     */
+    private function service(string $userEmail): Calendar {
+        return $this->services[$userEmail] ??= new Calendar($this->createClientForUser($userEmail));
     }
 
     /**
@@ -65,7 +78,7 @@ class GoogleCalendarService {
      * @return CalendarListEntry[] List of calendar entries.
      */
     public function listCalendars(string $userEmail): array {
-        $service = new Calendar($this->createClientForUser($userEmail));
+        $service = $this->service($userEmail);
         $items = [];
         $pageToken = null;
         do {
@@ -98,7 +111,7 @@ class GoogleCalendarService {
      * @return array{events: Event[], nextSyncToken: ?string}
      */
     public function listEvents(string $userEmail, string $calendarId, ?string $syncToken = null, ?\DateTimeImmutable $fromDate = null): array {
-        $service = new Calendar($this->createClientForUser($userEmail));
+        $service = $this->service($userEmail);
         $events = [];
         $pageToken = null;
         $nextSyncToken = null;
@@ -155,7 +168,7 @@ class GoogleCalendarService {
      * @return Event             Newly created event as returned by the API.
      */
     public function insertEvent(string $userEmail, string $calendarId, Event $event): Event {
-        $service = new Calendar($this->createClientForUser($userEmail));
+        $service = $this->service($userEmail);
         return $service->events->insert($calendarId, $event);
     }
 
@@ -169,8 +182,71 @@ class GoogleCalendarService {
      * @return Event             Event as returned by the API after update.
      */
     public function updateEvent(string $userEmail, string $calendarId, string $eventId, Event $event): Event {
-        $service = new Calendar($this->createClientForUser($userEmail));
+        $service = $this->service($userEmail);
         return $service->events->update($calendarId, $eventId, $event);
+    }
+
+    /**
+     * Partially updates an event (HTTP PATCH): only the fields set on $event are changed.
+     *
+     * Preferred over updateEvent() for NC→Google pushes because a full update
+     * (PUT) would wipe every field Nextcloud does not know about: attendees,
+     * conference data, reminders, colour, attachments.
+     */
+    public function patchEvent(string $userEmail, string $calendarId, string $eventId, Event $event): Event {
+        return $this->service($userEmail)->events->patch($calendarId, $eventId, $event);
+    }
+
+    /**
+     * Returns the non-cancelled events of a calendar whose iCalendar UID matches.
+     *
+     * Used as the primary deduplication check before inserting an NC event:
+     * events pushed by this app carry the NC UID as their iCalUID.
+     *
+     * @return Event[]
+     */
+    public function findByICalUid(string $userEmail, string $calendarId, string $iCalUid): array {
+        $result = $this->service($userEmail)->events->listEvents($calendarId, [
+            'iCalUID'     => $iCalUid,
+            'showDeleted' => false,
+            'maxResults'  => 50,
+        ]);
+        return array_values(array_filter(
+            $result->getItems() ?? [],
+            static fn (Event $e) => $e->getStatus() !== 'cancelled'
+        ));
+    }
+
+    /**
+     * Returns the non-cancelled (expanded) events overlapping a time window.
+     *
+     * Used as the secondary deduplication check (same summary and start time).
+     * Unlike the incremental sync result, this sees every event in the window,
+     * not only the ones that changed since the last run.
+     *
+     * @return Event[]
+     */
+    public function listEventsInWindow(string $userEmail, string $calendarId, \DateTimeImmutable $from, \DateTimeImmutable $to): array {
+        $events = [];
+        $pageToken = null;
+        do {
+            $params = [
+                'timeMin'      => $from->format(\DateTimeInterface::RFC3339),
+                'timeMax'      => $to->format(\DateTimeInterface::RFC3339),
+                'singleEvents' => true,
+                'showDeleted'  => false,
+                'maxResults'   => 250,
+            ];
+            if ($pageToken !== null) {
+                $params['pageToken'] = $pageToken;
+            }
+            $result = $this->service($userEmail)->events->listEvents($calendarId, $params);
+            foreach ($result->getItems() ?? [] as $e) {
+                $events[] = $e;
+            }
+            $pageToken = $result->getNextPageToken();
+        } while ($pageToken !== null);
+        return $events;
     }
 
     /**
@@ -181,7 +257,7 @@ class GoogleCalendarService {
      * @param string $eventId    ID of the event to delete.
      */
     public function deleteEvent(string $userEmail, string $calendarId, string $eventId): void {
-        $service = new Calendar($this->createClientForUser($userEmail));
+        $service = $this->service($userEmail);
         $service->events->delete($calendarId, $eventId);
     }
 

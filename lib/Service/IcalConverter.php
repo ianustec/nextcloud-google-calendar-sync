@@ -123,87 +123,176 @@ class IcalConverter {
     /**
      * Parses an iCalendar string and maps its properties onto a Google Event.
      *
-     * When $existing is provided the method updates it in place rather than
-     * creating a new instance, which is useful for event updates where the
-     * Google event ID must be preserved.
+     * Only the fields Nextcloud owns are set (summary, description, location,
+     * start, end and, optionally, recurrence), so the result can be sent with
+     * events.patch without wiping Google-only data (attendees, Meet, reminders).
      *
-     * @param string    $icalData Raw iCalendar data.
-     * @param Event|null $existing Existing Google event to update, or null to create a new one.
+     * The master VEVENT (the one without RECURRENCE-ID) is used. Overridden
+     * occurrences of a recurring series are not mapped (known limitation).
+     *
+     * @param string    $icalData          Raw iCalendar data.
+     * @param bool      $includeRecurrence Map RRULE/EXDATE onto Google recurrence lines.
      * @return Event Populated Google Calendar Event.
-     * @throws \InvalidArgumentException If the iCal data contains no VEVENT component.
+     * @throws \InvalidArgumentException If the iCal data contains no master VEVENT.
      */
-    public function icalToGoogleEvent(string $icalData, ?Event $existing = null): Event {
-        $event = $existing ?? new Event();
+    public function icalToGoogleEvent(string $icalData, bool $includeRecurrence = true): Event {
+        $event = new Event();
         $vcal = Reader::read($icalData);
-        /** @var VEvent|null $vevent */
-        $vevent = $vcal->VEVENT ?? null;
+        $vevent = $this->masterVEvent($vcal);
         if ($vevent === null) {
-            throw new \InvalidArgumentException('No VEVENT in iCal data');
+            throw new \InvalidArgumentException('No master VEVENT in iCal data');
         }
 
         $event->setSummary((string)($vevent->SUMMARY ?? ''));
-        $event->setDescription((string)($vevent->DESCRIPTION ?? ''));
+        $event->setDescription($this->stripJoinLine(
+            (string)($vevent->DESCRIPTION ?? ''),
+            isset($vevent->URL) ? (string)$vevent->URL : null
+        ));
         $event->setLocation((string)($vevent->LOCATION ?? ''));
 
-        if (isset($vevent->DTSTART)) {
-            // iCal DATE values (all-day events) have no "T" separator.
-            // Google expects "date" for all-day and "dateTime" for timed events.
-            $allDay = !str_contains((string)$vevent->DTSTART, 'T');
-            if ($allDay) {
-                $event->setStart(new EventDateTime([
-                    'date' => $vevent->DTSTART->getDateTime()->format('Y-m-d'),
-                ]));
-            } else {
-                $event->setStart(new EventDateTime([
-                    'dateTime' => $vevent->DTSTART->getDateTime()->format(\DateTimeInterface::RFC3339),
-                    'timeZone' => $vevent->DTSTART->getDateTime()->getTimezone()->getName(),
-                ]));
-            }
+        if (!isset($vevent->DTSTART)) {
+            throw new \InvalidArgumentException('VEVENT has no DTSTART');
         }
+
+        $allDay  = !$vevent->DTSTART->hasTime();
+        $startDt = \DateTimeImmutable::createFromInterface($vevent->DTSTART->getDateTime());
 
         if (isset($vevent->DTEND)) {
-            $allDay = !str_contains((string)$vevent->DTEND, 'T');
-            if ($allDay) {
-                $event->setEnd(new EventDateTime([
-                    'date' => $vevent->DTEND->getDateTime()->format('Y-m-d'),
-                ]));
-            } else {
-                $event->setEnd(new EventDateTime([
-                    'dateTime' => $vevent->DTEND->getDateTime()->format(\DateTimeInterface::RFC3339),
-                    'timeZone' => $vevent->DTEND->getDateTime()->getTimezone()->getName(),
-                ]));
-            }
-        } elseif (isset($vevent->DURATION) && isset($vevent->DTSTART)) {
-            // DURATION is an alternative to DTEND — compute end time from start + duration.
-            $endDt = $vevent->DTSTART->getDateTime()->add($vevent->DURATION->getDateInterval());
-            $allDay = !str_contains((string)$vevent->DTSTART, 'T');
-            if ($allDay) {
-                $event->setEnd(new EventDateTime(['date' => $endDt->format('Y-m-d')]));
-            } else {
-                $event->setEnd(new EventDateTime([
-                    'dateTime' => $endDt->format(\DateTimeInterface::RFC3339),
-                    'timeZone' => $endDt->getTimezone()->getName(),
-                ]));
-            }
-        } elseif (isset($vevent->DTSTART)) {
-            // No end time at all: use start time as end (zero-duration event).
-            $allDay = !str_contains((string)$vevent->DTSTART, 'T');
-            $startDt = $vevent->DTSTART->getDateTime();
-            if ($allDay) {
-                $event->setEnd(new EventDateTime(['date' => $startDt->modify('+1 day')->format('Y-m-d')]));
-            } else {
-                $event->setEnd(new EventDateTime([
-                    'dateTime' => $startDt->format(\DateTimeInterface::RFC3339),
-                    'timeZone' => $startDt->getTimezone()->getName(),
-                ]));
-            }
+            $endDt = \DateTimeImmutable::createFromInterface($vevent->DTEND->getDateTime());
+        } elseif (isset($vevent->DURATION)) {
+            // DURATION is an alternative to DTEND: end = start + duration.
+            $endDt = $startDt->add($vevent->DURATION->getDateInterval());
+        } else {
+            // No end at all: one day for all-day events, zero duration otherwise (RFC 5545 §3.6.1).
+            $endDt = $allDay ? $startDt->modify('+1 day') : $startDt;
         }
 
-        if (isset($vevent->RRULE)) {
-            $event->setRecurrence([(string)$vevent->RRULE]);
+        if ($allDay) {
+            $event->setStart(new EventDateTime(['date' => $startDt->format('Y-m-d')]));
+            $event->setEnd(new EventDateTime(['date' => $endDt->format('Y-m-d')]));
+        } else {
+            $event->setStart($this->googleDateTime($startDt));
+            $event->setEnd($this->googleDateTime($endDt));
+        }
+
+        if ($includeRecurrence && isset($vevent->RRULE)) {
+            // Google wants full content lines ("RRULE:FREQ=..."), not the bare value.
+            $lines = ['RRULE:' . (string)$vevent->RRULE];
+            $tz = $this->googleDateTime($startDt)->getTimeZone();
+            foreach ($vevent->select('EXDATE') as $exdate) {
+                foreach ($exdate->getDateTimes() as $ex) {
+                    $ex = \DateTimeImmutable::createFromInterface($ex);
+                    if ($allDay) {
+                        $lines[] = 'EXDATE;VALUE=DATE:' . $ex->format('Ymd');
+                    } elseif ($tz !== 'UTC') {
+                        $lines[] = 'EXDATE;TZID=' . $tz . ':' . $ex->setTimezone(new \DateTimeZone($tz))->format('Ymd\THis');
+                    } else {
+                        $lines[] = 'EXDATE:' . $ex->setTimezone(new \DateTimeZone('UTC'))->format('Ymd\THis\Z');
+                    }
+                }
+            }
+            $event->setRecurrence($lines);
         }
 
         return $event;
+    }
+
+    /**
+     * Describes an NC calendar object for the NC→Google push decision.
+     *
+     * @param string $icalData Raw iCalendar data.
+     * @return array{hasMaster: bool, recurring: bool, cancelled: bool, organizer: ?string, start: ?\DateTimeImmutable, end: ?\DateTimeImmutable}
+     */
+    public function describeNcEvent(string $icalData): array {
+        $info = ['hasMaster' => false, 'recurring' => false, 'cancelled' => false, 'organizer' => null, 'start' => null, 'end' => null];
+        try {
+            $vcal = Reader::read($icalData);
+        } catch (\Throwable) {
+            return $info;
+        }
+        $vevent = $this->masterVEvent($vcal);
+        if ($vevent === null) {
+            return $info;
+        }
+        $info['hasMaster'] = true;
+        $info['recurring'] = isset($vevent->RRULE) || isset($vevent->RDATE);
+        $info['cancelled'] = strtoupper((string)($vevent->STATUS ?? '')) === 'CANCELLED';
+        if (isset($vevent->ORGANIZER)) {
+            $org = preg_replace('/^mailto:/i', '', trim((string)$vevent->ORGANIZER));
+            $info['organizer'] = $org !== '' ? mb_strtolower($org) : null;
+        }
+        if (isset($vevent->DTSTART)) {
+            try {
+                $info['start'] = \DateTimeImmutable::createFromInterface($vevent->DTSTART->getDateTime());
+                $info['end'] = isset($vevent->DTEND)
+                    ? \DateTimeImmutable::createFromInterface($vevent->DTEND->getDateTime())
+                    : $info['start'];
+            } catch (\Throwable) {
+            }
+        }
+        return $info;
+    }
+
+    /**
+     * Returns true when a recurring NC series has at least one occurrence on or after $from.
+     */
+    public function seriesReaches(string $icalData, \DateTimeImmutable $from): bool {
+        try {
+            $vcal = Reader::read($icalData);
+            $vevent = $this->masterVEvent($vcal);
+            if ($vevent === null || !isset($vevent->UID)) {
+                return false;
+            }
+            $it = new \Sabre\VObject\Recur\EventIterator($vcal, (string)$vevent->UID);
+            $it->fastForward($from);
+            return $it->valid();
+        } catch (\Throwable) {
+            // When in doubt, let it through: the iCalUID/key dedup still guards against duplicates.
+            return true;
+        }
+    }
+
+    /**
+     * Returns the master VEVENT (the one without RECURRENCE-ID), or null when the
+     * object only holds overridden occurrences (e.g. a single-instance invitation).
+     */
+    public function masterVEvent(VCalendar $vcal): ?VEvent {
+        foreach ($vcal->select('VEVENT') as $ve) {
+            if (!isset($ve->{'RECURRENCE-ID'})) {
+                return $ve;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Removes the "Join: <url>" line that googleEventToIcal() appends to the
+     * description, so it does not bounce back to Google and pile up.
+     */
+    public function stripJoinLine(string $description, ?string $url): string {
+        if ($url !== null && $url !== '') {
+            $quoted = preg_quote($url, '/');
+            $description = preg_replace('/(\r?\n){0,2}Join: ' . $quoted . '\s*$/u', '', $description) ?? $description;
+        }
+        return rtrim($description);
+    }
+
+    /**
+     * Builds a Google EventDateTime with a time zone Google accepts (IANA or UTC).
+     *
+     * sabre/vobject may return offset-only zones ("+01:00") for unknown TZIDs;
+     * Google rejects those, so such values are normalised to UTC.
+     */
+    private function googleDateTime(\DateTimeImmutable $dt): EventDateTime {
+        $tz = $dt->getTimezone()->getName();
+        if ($tz !== 'UTC' && !in_array($tz, \DateTimeZone::listIdentifiers(\DateTimeZone::ALL_WITH_BC), true)) {
+            $dt = $dt->setTimezone(new \DateTimeZone('UTC'));
+            $tz = 'UTC';
+        }
+        return new EventDateTime([
+            'dateTime' => $dt->format(\DateTimeInterface::RFC3339),
+            'timeZone' => $tz,
+        ]);
     }
 
     /**
@@ -219,13 +308,12 @@ class IcalConverter {
     public function ncEventKey(string $icalData): ?string {
         try {
             $vcal = Reader::read($icalData);
-            /** @var VEvent|null $vevent */
-            $vevent = $vcal->VEVENT ?? null;
+            $vevent = $this->masterVEvent($vcal) ?? ($vcal->VEVENT ?? null);
             if ($vevent === null || !isset($vevent->DTSTART)) {
                 return null;
             }
             $summary = mb_strtolower(trim((string)($vevent->SUMMARY ?? '')));
-            $allDay  = !str_contains((string)$vevent->DTSTART, 'T');
+            $allDay  = !$vevent->DTSTART->hasTime();
             if ($allDay) {
                 return $summary . '|' . $vevent->DTSTART->getDateTime()->format('Y-m-d');
             }

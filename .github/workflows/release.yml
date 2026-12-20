@@ -43,6 +43,7 @@ jobs:
           --exclude='.gitignore' \
           --exclude='RELEASE.md' \
           --exclude='deploy.sh' \
+          --exclude='scripts' \
           --exclude='composer.phar' \
           . /tmp/build/${APP_ID}/
         tar -czf "/tmp/${ARCHIVE}" -C /tmp/build "${APP_ID}"

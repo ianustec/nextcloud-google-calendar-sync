@@ -5,6 +5,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## 1.0.19 – 2026-12-20
+
+### Fixed
+- NC→Google no longer creates duplicates in Google. The pre-insert deduplication only looked at the incremental Google result (events changed since the last run), so almost every unmapped NC event was inserted again. It now searches Google by iCalUID and by summary + start in a window around the event, and inserted events carry the NC UID as their iCalUID.
+- Concurrent runs (cron, "Sync now", single-user sync) can no longer sync the same Google account at once: an exclusive lock is taken per Google account. Concurrent runs each inserted their own copy of the same event.
+- Objects created by the app from Google (`neura-gcal-*` UIDs) are never inserted into Google again. Invitations organised by someone else, cancelled events, override-only objects and events before the sync-from date are not pushed either.
+- NC→Google modifications use PATCH instead of a full update, so attendees, Meet links and reminders on the Google side are no longer wiped. The "Join: …" line added on import is no longer pushed back into the Google description.
+- Recurring NC events: recurrence is sent as `RRULE:`/`EXDATE` lines (Google rejected the bare rule), the master VEVENT is used instead of whichever VEVENT came first, and the expanded Google instances of an NC-born series are no longer imported back into NC as separate events.
+- Time zones Google does not accept (offset-only zones) are normalised to UTC.
+- Deletions in NC are propagated to Google even when the Google side did not change. A safety check refuses mass deletions (more than 25 and more than 20% of the mapped events), which would point to a failure rather than user deletions.
+- A permanent Google refusal of an NC modification (4xx) is no longer retried every run.
+
+### Changed
+- Compatible with Nextcloud 35 (`max-version` 35); 1.0.18 already ran on 35.0.4 in production.
+
+### Added
+- `scripts/cleanup-duplicates.php` (not shipped in the release archive): finds the Google copies created by earlier versions, dry run by default.
+
 ## 1.0.18 – 2026-10-31
 
 ### Changed
